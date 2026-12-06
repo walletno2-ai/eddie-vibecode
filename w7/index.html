@@ -13,7 +13,6 @@
     html, body { height: 100%; width: 100%; margin: 0; padding: 0; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }
     #map { position: fixed; inset: 0; height: 100vh; width: 100vw; z-index: 1; background: #e5e7eb; }
     
-    /* 圓形自拍圖釘與人數徽章 */
     .photo-pin-wrapper { position: relative; width: 54px; height: 54px; }
     .photo-pin {
       width: 54px; height: 54px; border-radius: 50%;
@@ -111,7 +110,7 @@
     let currentLat = 25.0339, currentLng = 121.5644;
     let userName = '', roomCode = '', selfieBase64 = '';
     let lastPinSignature = '';
-    let clusterGroups = []; // 儲存分群後的同地點資料供輪播切換
+    let clusterGroups = [];
 
     window.onload = () => {
       const urlRoom = new URLSearchParams(window.location.search).get('room');
@@ -121,8 +120,10 @@
 
     function initMap() {
       map = L.map('map', { zoomControl: false }).setView([currentLat, currentLng], 15);
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; OpenStreetMap',
+      
+      // 使用真正免 API Key 的 OpenStreetMap 官方圖磚
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 19
       }).addTo(map);
 
@@ -138,7 +139,6 @@
         myMarker.setLatLng([currentLat, currentLng]).openPopup();
       });
 
-      // 修正部分環境容器尺寸延遲載入問題
       setTimeout(() => map.invalidateSize(), 300);
     }
 
@@ -240,7 +240,7 @@
         });
         document.getElementById('input-caption').value = '';
         closePreview();
-        lastPinSignature = ''; // 強制重繪圖釘
+        lastPinSignature = '';
         await fetchPins();
       } catch (err) {
         alert('上傳失敗，請確認 GAS 權限設定為「任何人」！');
@@ -250,7 +250,6 @@
       }
     }
 
-    // 計算兩點距離（公尺），用於判斷是否在同一教室/地點
     function getDistanceMeters(lat1, lon1, lat2, lon2) {
       const R = 6371000;
       const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -261,7 +260,6 @@
       return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
-    // 產生輪播卡片 HTML
     function buildCarouselHtml(clusterIdx, slideIdx) {
       const group = clusterGroups[clusterIdx];
       const total = group.length;
@@ -289,7 +287,6 @@
       `;
     }
 
-    // 切換同地點照片輪播
     window.switchSlide = function(clusterIdx, nextIdx) {
       const box = document.getElementById(`carousel-box-${clusterIdx}`);
       if (box) {
@@ -304,7 +301,6 @@
         const data = await res.json();
         if (!data.success) return;
 
-        // 若資料沒有變動則不重繪，避免打斷使用者正在看輪播
         const signature = data.pins.map(p => p.id).join(',');
         if (signature === lastPinSignature) return;
         lastPinSignature = signature;
@@ -312,7 +308,6 @@
         pinsLayerGroup.clearLayers();
         clusterGroups = [];
 
-        // 將距離 50 公尺內的打卡點自動歸為同一組輪播群組
         data.pins.forEach(pin => {
           let placed = false;
           for (let group of clusterGroups) {
@@ -326,7 +321,7 @@
         });
 
         clusterGroups.forEach((group, idx) => {
-          const latestPin = group[group.length - 1]; // 頭像顯示最新一張
+          const latestPin = group[group.length - 1];
           const badgeHtml = group.length > 1 ? `<div class="pin-badge">${group.length}</div>` : '';
 
           const customIcon = L.divIcon({
