@@ -112,6 +112,12 @@
     let lastPinSignature = '';
     let clusterGroups = [];
 
+    // 輪播狀態控制變數
+    let activePopup = null;
+    let activeClusterIdx = -1;
+    let activeSlideIdx = 0;
+    let carouselTimer = null;
+
     window.onload = () => {
       const urlRoom = new URLSearchParams(window.location.search).get('room');
       if (urlRoom) document.getElementById('input-room').value = urlRoom;
@@ -121,7 +127,6 @@
     function initMap() {
       map = L.map('map', { zoomControl: false }).setView([currentLat, currentLng], 15);
       
-      // 使用真正免 API Key 的 OpenStreetMap 官方圖磚
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 19
@@ -260,39 +265,96 @@
       return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
-    function buildCarouselHtml(clusterIdx, slideIdx) {
+    // 產生輪播卡片 DOM 元素（直接綁定點擊事件，避免 Leaflet 攔截）
+    function createCarouselElement(clusterIdx, slideIdx) {
       const group = clusterGroups[clusterIdx];
       const total = group.length;
-      const safeIdx = ((slideIdx % total) + total) % total;
-      const pin = group[safeIdx];
+      activeSlideIdx = ((slideIdx % total) + total) % total;
+      const pin = group[activeSlideIdx];
 
-      const navHtml = total > 1 ? `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:6px; border-top:1px solid #e5e7eb;">
-          <button onclick="switchSlide(${clusterIdx}, ${safeIdx - 1})" style="padding:3px 8px; background:#f3f4f6; border:none; border-radius:6px; font-size:12px; cursor:pointer;">◀ 上一張</button>
-          <span style="font-size:11px; font-weight:600; color:#6b7280;">第 ${safeIdx + 1} / ${total} 張</span>
-          <button onclick="switchSlide(${clusterIdx}, ${safeIdx + 1})" style="padding:3px 8px; background:#f3f4f6; border:none; border-radius:6px; font-size:12px; cursor:pointer;">下一張 ▶</button>
-        </div>
-      ` : '';
+      const container = document.createElement('div');
+      container.style.cssText = 'width: 225px; font-family: system-ui, sans-serif; user-select: none;';
 
-      return `
-        <div id="carousel-box-${clusterIdx}" style="width: 220px; font-family: sans-serif;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <strong style="font-size:14px; color:#1f2937;">${pin.userName}</strong>
-            <span style="font-size:11px; color:#9ca3af;">${pin.timestamp}</span>
-          </div>
-          <img src="${pin.photoUrl}" style="width:100%; aspect-ratio:1/1; object-fit:cover; border-radius:10px; margin-bottom:6px; background:#f3f4f6;">
-          <p style="margin:0; font-size:13px; color:#374151; line-height:1.4;">${pin.caption}</p>
-          ${navHtml}
+      // 阻止點擊卡片內部時穿透觸發地圖移動
+      L.DomEvent.disableClickPropagation(container);
+
+      container.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong style="font-size:14px; color:#1f2937;">${pin.userName}</strong>
+          <span style="font-size:11px; color:#9ca3af;">${pin.timestamp}</span>
         </div>
+        <div style="position:relative; width:100%; aspect-ratio:1/1; border-radius:10px; overflow:hidden; margin-bottom:6px; background:#f3f4f6;">
+          <img src="${pin.photoUrl}" style="width:100%; height:100%; object-fit:cover; display:block;">
+          ${total > 1 ? `<span style="position:absolute; top:6px; right:6px; background:rgba(0,0,0,0.6); color:#fff; font-size:10px; padding:2px 7px; border-radius:999px;">自動輪播中</span>` : ''}
+        </div>
+        <p style="margin:0; font-size:13px; color:#374151; line-height:1.4;">${pin.caption}</p>
       `;
+
+      if (total > 1) {
+        const nav = document.createElement('div');
+        nav.style.cssText = 'display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:8px; border-top:1px solid #e5e7eb;';
+
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.textContent = '◀ 上一張';
+        prevBtn.style.cssText = 'padding:4px 10px; background:#f3f4f6; border:1px solid #d1d5db; border-radius:6px; font-size:12px; color:#374151; cursor:pointer;';
+        prevBtn.onclick = (e) => {
+          e.stopPropagation();
+          goToSlide(clusterIdx, activeSlideIdx - 1);
+          resetAutoPlay();
+        };
+
+        const indicator = document.createElement('span');
+        indicator.textContent = `${activeSlideIdx + 1} / ${total}`;
+        indicator.style.cssText = 'font-size:12px; font-weight:600; color:#4b5563;';
+
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.textContent = '下一張 ▶';
+        nextBtn.style.cssText = 'padding:4px 10px; background:#f3f4f6; border:1px solid #d1d5db; border-radius:6px; font-size:12px; color:#374151; cursor:pointer;';
+        nextBtn.onclick = (e) => {
+          e.stopPropagation();
+          goToSlide(clusterIdx, activeSlideIdx + 1);
+          resetAutoPlay();
+        };
+
+        nav.appendChild(prevBtn);
+        nav.appendChild(indicator);
+        nav.appendChild(nextBtn);
+        container.appendChild(nav);
+      }
+
+      return container;
     }
 
-    window.switchSlide = function(clusterIdx, nextIdx) {
-      const box = document.getElementById(`carousel-box-${clusterIdx}`);
-      if (box) {
-        box.outerHTML = buildCarouselHtml(clusterIdx, nextIdx);
+    function goToSlide(clusterIdx, targetIdx) {
+      if (!activePopup || !clusterGroups[clusterIdx]) return;
+      const newContent = createCarouselElement(clusterIdx, targetIdx);
+      activePopup.setContent(newContent);
+    }
+
+    function startAutoPlay(clusterIdx) {
+      stopAutoPlay();
+      const group = clusterGroups[clusterIdx];
+      if (!group || group.length <= 1) return;
+
+      carouselTimer = setInterval(() => {
+        goToSlide(clusterIdx, activeSlideIdx + 1);
+      }, 2500); // 每 2.5 秒自動輪播下一張
+    }
+
+    function resetAutoPlay() {
+      if (activeClusterIdx !== -1) {
+        startAutoPlay(activeClusterIdx);
       }
-    };
+    }
+
+    function stopAutoPlay() {
+      if (carouselTimer) {
+        clearInterval(carouselTimer);
+        carouselTimer = null;
+      }
+    }
 
     async function fetchPins() {
       if (GAS_API_URL.includes("請貼上")) return;
@@ -305,9 +367,13 @@
         if (signature === lastPinSignature) return;
         lastPinSignature = signature;
 
+        stopAutoPlay();
+        activePopup = null;
+        activeClusterIdx = -1;
         pinsLayerGroup.clearLayers();
         clusterGroups = [];
 
+        // 將距離 50 公尺內的打卡點自動合併為同地點群組
         data.pins.forEach(pin => {
           let placed = false;
           for (let group of clusterGroups) {
@@ -337,9 +403,25 @@
             popupAnchor: [0, -28]
           });
 
-          L.marker([group[0].lat, group[0].lng], { icon: customIcon })
-            .addTo(pinsLayerGroup)
-            .bindPopup(() => buildCarouselHtml(idx, group.length - 1));
+          const marker = L.marker([group[0].lat, group[0].lng], { icon: customIcon }).addTo(pinsLayerGroup);
+
+          marker.bindPopup(() => createCarouselElement(idx, 0), {
+            closeOnClick: false
+          });
+
+          // 點開頭像氣泡時啟動自動輪播
+          marker.on('popupopen', (e) => {
+            activePopup = e.popup;
+            activeClusterIdx = idx;
+            startAutoPlay(idx);
+          });
+
+          // 關閉氣泡時停止輪播計時器
+          marker.on('popupclose', () => {
+            stopAutoPlay();
+            activePopup = null;
+            activeClusterIdx = -1;
+          });
         });
       } catch (e) {
         console.log('等待同步中...');
